@@ -1,3 +1,9 @@
+# 0.6.23
+
+HA 集成写值反馈优化（仅改 HA 侧，固件 1.5.7 无需更新）：点击「写入燃气值 / 写入脉冲阈值」后立即显示「已排队，等待设备广播窗口」并弹出 HA 持久通知；等待期间通知与 OTA 状态文案带「已等 N 秒、第 N 次唤醒」，说明每次广播约 60 秒、最长约 4 分钟、无须按 B；写入中显示「正在写入…」，成功仍为「已写入 xxx.xxx m³」并弹通知「设备已确认」，失败/超时/取消均有明确结果并清除通知。排队期「取消待写入」保持可用。慢的根因仍是设备约每分钟 300 ms 的广播窗口，未改动唤醒节奏、写值帧格式或固件。91 项 HA 回归通过（新增 4 项写值反馈测试）。本次仅发布 HA 集成，不涉及任何固件文件。
+
+HA integration feedback for config writes only (firmware 1.5.7 unchanged): show an immediate queued state and a persistent notification, show elapsed wait/attempts, announce writing and confirmed results, and report failures/timeouts/cancellation. The 60 s advertising window is unchanged. 91 HA regressions pass (4 new feedback tests). This release contains no firmware files.
+
 # 0.6.20
 
 1.5.5 / HA0.6.20：显式点击更新或写值时，在连接前清除本设备在ESPHome代理的旧主机服务表，避免普通模式和OTA模式切换时因缓存失配浪费一轮广播；保留能力读取和异常缓存重试。此优化位于HA，固件仅更新版本号。计量、光照、采样、休眠、电量及约每分钟300毫秒普通广播不变，完整镜像写入和CRC校验不变。双构建、固件故障测试和84项HA回归通过；1.5.4→1.5.5实体OTA已成功：成功轮122.8秒，等待唤醒72.745秒（4次尝试）、连接4.926秒、擦除1.125秒、上传37.480秒、完整CRC1.330秒、END0.144秒、重启确认5.003秒。HA确认1.5.5、100%、OTA关闭，燃气22.52m³保留，普通广播恢复。此前一轮180.2秒唤醒超时，未进入擦写，随后重试成功；不能把成功轮较短耗时等同为整体可靠性或提速保证。未测功耗。仅公开OTA镜像，完整烧录包仅本地。
