@@ -1,3 +1,9 @@
+# 0.6.25
+
+修复 0.6.24 回归：写值状态曾被写进固件 OTA 共享字段 `status/phase/progress`，导致「固件」更新实体误显示「正在安装 (1%)」、「OTA 进度」跳到 90%。现在写值状态完全独立，固件 OTA 字段在写值期间保持 idle/0 不变；新增专用「写入状态」传感器（排队/等待/写入中/成功/失败/超时/取消，带进度与结果属性），固件 OTA 进度实体恢复只读固件上传进度。重复点击提示仍带当前进度与取消指引，通知仍走服务总线带兜底。固件 1.5.7 不动，写值帧格式与唤醒节奏不变。93 项 HA 回归通过。本次仅发布 HA 集成，不含任何固件文件。
+
+Fix 0.6.24 regression: config writes no longer touch firmware OTA status/phase/progress, so the firmware update card no longer shows "Installing" or a false percentage. A dedicated write-status sensor carries queued/waiting/writing/result states. Firmware 1.5.7 unchanged; no firmware files. 94 HA regressions pass.
+
 # 0.6.24
 
 修复 0.6.23 写值反馈仍像「没反应」的三处残留（仅 HA 集成，固件 1.5.7 不动）：等待期 OTA 状态不再是 idle/0%，改为 running / waiting_write 且进度随已等时间增长；重复点击的提示改为带当前进度（已等 N 秒、第 N 次唤醒）并说明可点「取消待写入」，不再是干巴巴的「写入任务正在进行，请完成后再操作」；排队/等待/写入中/成功/失败/超时/取消后统一复位可见状态。持久通知改用服务总线并带异常兜底，通知发送失败绝不影响写值。新增/更新 6 项写值状态机测试，全套 92 项 HA 回归通过。本次仅发布 HA 集成，不含任何固件文件。

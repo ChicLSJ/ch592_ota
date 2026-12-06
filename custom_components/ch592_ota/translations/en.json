@@ -40,6 +40,9 @@
       },
       "ota_progress": {
         "name": "OTA progress"
+      },
+      "write_status": {
+        "name": "Write status"
       }
     },
     "update": {

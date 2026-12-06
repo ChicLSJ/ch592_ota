@@ -27,6 +27,7 @@ async def async_setup_entry(
             Ch592FirmwareVersionSensor(coordinator, entry),
             Ch592OtaStatusSensor(coordinator, entry),
             Ch592OtaProgressSensor(coordinator, entry),
+            Ch592WriteStatusSensor(coordinator, entry),
         ]
     )
 
@@ -98,6 +99,7 @@ class Ch592OtaStatusSensor(Ch592OtaEntity):
 
     @property
     def native_value(self) -> str:
+        # Config writes have their own sensor; this one reports firmware OTA.
         return str(self.coordinator.data.get("status", "idle"))
 
     @property
@@ -145,10 +147,8 @@ class Ch592OtaProgressSensor(Ch592OtaEntity):
 
     @property
     def native_value(self) -> int:
-        phase = self.coordinator.data.get("write_phase")
-        if phase not in (None, "idle"):
-            return int(self.coordinator.data.get("write_progress") or
-                       self.coordinator.data.get("progress", 0))
+        # Firmware upload progress only. Config-write progress lives on the
+        # dedicated write-status sensor so the OTA bar stays truthful.
         return int(self.coordinator.data.get("progress", 0))
 
     @property
@@ -156,5 +156,39 @@ class Ch592OtaProgressSensor(Ch592OtaEntity):
         return {
             "uploaded": self.coordinator.data.get("uploaded"),
             "total": self.coordinator.data.get("total"),
+        }
+
+
+class Ch592WriteStatusSensor(Ch592OtaEntity):
+    """Dedicated, truthful status for gas/threshold config writes.
+
+    Kept separate from the firmware OTA entities so writing a meter reading
+    never makes the firmware card show "Installing" or a spurious percentage.
+    """
+
+    _attr_translation_key = "write_status"
+    _attr_icon = "mdi:content-save-edit"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{self._address}_write_status"
+
+    @property
+    def native_value(self) -> str:
+        phase = self.coordinator.data.get("write_phase")
+        if phase in (None, "idle"):
+            return "空闲"
+        return str(self.coordinator.data.get("write_message") or phase)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return {
+            "write_phase": self.coordinator.data.get("write_phase", "idle"),
+            "write_progress": self.coordinator.data.get("write_progress", 0),
+            "gas_pending": self.coordinator.data.get("gas_pending"),
+            "gas_result": self.coordinator.data.get("gas_result"),
+            "threshold_pending": self.coordinator.data.get("threshold_pending"),
+            "threshold_result": self.coordinator.data.get("threshold_result"),
         }
 

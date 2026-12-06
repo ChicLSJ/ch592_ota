@@ -1,5 +1,7 @@
 # CH592 OTA
 
+0.6.25: fix the 0.6.24 regression where config writes polluted firmware OTA fields (the firmware card no longer shows "Installing" / false progress). A dedicated write-status sensor now carries write progress; the OTA progress entity is firmware-only. Firmware 1.5.7 unchanged; 93 HA regressions pass. Integration-only release.
+
 0.6.24: waiting writes show a running phase with elapsed progress, duplicate clicks report live progress and the cancel option, all terminal states reset the visible phase, and notifications use the service bus with a guard. Firmware 1.5.7 unchanged; 92 HA regressions pass. Integration-only release.
 
 0.6.23: queued, waiting, writing, success, failure, timeout and cancellation of config writes now have visible states and HA notifications; waiting text includes elapsed seconds and wake attempts. The delay is the device's ~300 ms advertising window each minute (up to ~4 minutes); do not press the button twice. Write frames and firmware 1.5.7 are unchanged. 91 HA regressions pass. This release contains integration code only, no firmware files.

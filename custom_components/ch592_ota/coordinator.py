@@ -283,10 +283,9 @@ class Ch592OtaCoordinator:
             _LOGGER.debug("写入提示发送失败: %s", err)
 
     def _clear_write_state(self) -> None:
-        """Return the visible write state to idle after any terminal result."""
+        """Reset only the config-write fields; never touch firmware OTA state."""
         self.data.update(
             write_phase="idle", write_message=None, write_progress=0,
-            status="idle", phase="idle", progress=0,
         )
         self._notify()
 
@@ -809,9 +808,11 @@ class Ch592OtaCoordinator:
         if for_update:
             self.data.update(status="running", phase="waiting_ota", progress=0)
         else:
+            # A config write must NOT set the firmware OTA fields: the update
+            # entity reads status/progress and would show "Installing (1%)".
             self.data.update(
-                status="running", phase="waiting_write", progress=1,
-                write_phase="waiting", write_progress=1,
+                write_phase="waiting", write_message="等待设备广播窗口…",
+                write_progress=1,
             )
         self._notify()
         started = loop.time()

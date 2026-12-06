@@ -40,6 +40,9 @@
       },
       "ota_progress": {
         "name": "OTA 进度"
+      },
+      "write_status": {
+        "name": "写入状态"
       }
     },
     "update": {
