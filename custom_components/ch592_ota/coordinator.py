@@ -258,34 +258,41 @@ class Ch592OtaCoordinator:
 
         The 60 s advertising window makes a write take up to four minutes.
         Without a notification the button looks dead: the result only changes
-        in entity attributes. Use the service bus so a missing/renamed helper
-        can never abort the write itself; failures only go to the log.
+        in entity attributes. Use the component's sync @callback helpers --
+        calling the service bus from a callback needs a task and can be
+        silently dropped. Failures only go to the log, never abort the write.
         """
-        notification_id = f"ch592_ota_{kind}_write"
-        title = (
-            "CH592 燃气表写入燃气值" if kind == "gas"
-            else "CH592 燃气表写入脉冲阈值"
-        )
         try:
+            from homeassistant.components.persistent_notification import (
+                async_create as pn_create,
+                async_dismiss as pn_dismiss,
+            )
+            notification_id = f"ch592_ota_{kind}_write"
             if message is None:
-                coro = self.hass.services.async_call(
-                    "persistent_notification", "dismiss",
-                    {"notification_id": notification_id},
-                )
-            else:
-                coro = self.hass.services.async_call(
-                    "persistent_notification", "create",
-                    {"notification_id": notification_id,
-                     "title": title, "message": message},
-                )
-            self.hass.async_create_task(coro)
+                pn_dismiss(self.hass, notification_id)
+                return
+            title = (
+                "CH592 燃气表写入燃气值" if kind == "gas"
+                else "CH592 燃气表写入脉冲阈值"
+            )
+            pn_create(self.hass, message, title=title,
+                      notification_id=notification_id)
         except Exception as err:  # noqa: BLE001 - never abort a config write
-            _LOGGER.debug("写入提示发送失败: %s", err)
+            _LOGGER.warning("写入提示发送失败: %s", err)
 
     def _clear_write_state(self) -> None:
         """Reset only the config-write fields; never touch firmware OTA state."""
         self.data.update(
             write_phase="idle", write_message=None, write_progress=0,
+        )
+        self._notify()
+
+    def _finish_write_state(self, message: str, ok: bool) -> None:
+        """Keep the terminal result visible instead of jumping to idle."""
+        self.data.update(
+            write_phase="done" if ok else "failed",
+            write_message=message,
+            write_progress=100 if ok else 0,
         )
         self._notify()
 
@@ -338,7 +345,7 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"燃气值超出范围：{value_units / 1000:.3f} m³"
             )
-        if self.data.get("write_phase") not in (None, "idle"):
+        if self.data.get("write_phase") in ("queued", "waiting", "writing"):
             raise self._write_busy_error()
         if self._task is not None and not self._task.done():
             raise HomeAssistantError("升级进行中，请等升级完成后再写入燃气值")
@@ -384,7 +391,7 @@ class Ch592OtaCoordinator:
             message = f"写入失败: {err}"
             self.data["gas_result"] = message
             self._announce_write("gas", f"燃气值写入失败：{err}")
-            self._clear_write_state()
+            self._finish_write_state(message, False)
             raise HomeAssistantError(f"写入燃气值失败: {err}") from err
         result = f"已写入 {value_units / 1000:.3f} m³"
         self.data.update(
@@ -397,7 +404,7 @@ class Ch592OtaCoordinator:
         )
         self._gas_pending_until = 0.0
         self._announce_write("gas", result + "，设备已确认。")
-        self._clear_write_state()
+        self._finish_write_state(result, True)
 
     # ------------------------------------------------------- pulse threshold
 
@@ -437,7 +444,7 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"阈值超出范围：{value}（{THRESHOLD_MIN}~{THRESHOLD_MAX}）"
             )
-        if self.data.get("write_phase") not in (None, "idle"):
+        if self.data.get("write_phase") in ("queued", "waiting", "writing"):
             raise self._write_busy_error()
         if self._task is not None and not self._task.done():
             raise HomeAssistantError("升级进行中，请等升级完成后再调整阈值")
@@ -481,7 +488,7 @@ class Ch592OtaCoordinator:
             message = f"写入失败: {err}"
             self.data["threshold_result"] = message
             self._announce_write("threshold", f"脉冲阈值写入失败：{err}")
-            self._clear_write_state()
+            self._finish_write_state(message, False)
             raise HomeAssistantError(f"写入阈值失败: {err}") from err
         # The device does not reboot for a threshold write, so OTA mode stays
         # on and a pending gas value can follow on the same session.
@@ -495,7 +502,7 @@ class Ch592OtaCoordinator:
         )
         self._threshold_pending_until = 0.0
         self._announce_write("threshold", result + "，设备已确认。")
-        self._clear_write_state()
+        self._finish_write_state(result, True)
 
     @callback
     def _maybe_apply_pending(self) -> None:
@@ -545,7 +552,7 @@ class Ch592OtaCoordinator:
             self.data["gas_pending"] = None
             self.data["threshold_pending"] = None
             self._gas_pending_until = self._threshold_pending_until = 0.0
-            self._clear_write_state()
+            self._finish_write_state(message, False)
         finally:
             self._gas_task = None
 

@@ -1,3 +1,13 @@
+# 0.6.26
+
+修复「写入成功没有提示」（仅 HA 集成，固件 1.5.7 不动）：
+- 持久通知改用 `persistent_notification` 的同步 @callback helper（`async_create`/`async_dismiss`）。0.6.24/0.6.25 用服务总线 `hass.services.async_call` + `async_create_task` 的协程未被真正执行，通知静默丢失；现改为同步调用，成功/失败/排队/等待/取消均会弹出或清除 HA 通知。
+- 「写入状态」传感器成功后不再立刻跳回「空闲」：新增 `done`/`failed` 终态，停留显示「已写入 xxx.xxx m³，设备已确认」或「写入失败: …」，下次点击写入时才复位，不会挡住再次写入。
+- 失败/超时/取消同样保留可见终态文案。busy 保护只拦截 `queued/waiting/writing`，不误拦 `done/failed`。
+- 固件 OTA 字段继续保持完全隔离。95 项 HA 回归通过。本次仅发布 HA 集成，不含任何固件文件。
+
+Fix missing success feedback: persistent notifications now use the sync @callback helpers (the previous service-bus coroutine was dropped), and the write-status sensor keeps a visible done/failed terminal message instead of jumping to idle. Firmware 1.5.7 unchanged; no firmware files. 95 HA regressions pass.
+
 # 0.6.25
 
 修复 0.6.24 回归：写值状态曾被写进固件 OTA 共享字段 `status/phase/progress`，导致「固件」更新实体误显示「正在安装 (1%)」、「OTA 进度」跳到 90%。现在写值状态完全独立，固件 OTA 字段在写值期间保持 idle/0 不变；新增专用「写入状态」传感器（排队/等待/写入中/成功/失败/超时/取消，带进度与结果属性），固件 OTA 进度实体恢复只读固件上传进度。重复点击提示仍带当前进度与取消指引，通知仍走服务总线带兜底。固件 1.5.7 不动，写值帧格式与唤醒节奏不变。93 项 HA 回归通过。本次仅发布 HA 集成，不含任何固件文件。
