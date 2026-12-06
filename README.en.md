@@ -1,5 +1,7 @@
 # CH592 OTA
 
+0.6.24: waiting writes show a running phase with elapsed progress, duplicate clicks report live progress and the cancel option, all terminal states reset the visible phase, and notifications use the service bus with a guard. Firmware 1.5.7 unchanged; 92 HA regressions pass. Integration-only release.
+
 0.6.23: queued, waiting, writing, success, failure, timeout and cancellation of config writes now have visible states and HA notifications; waiting text includes elapsed seconds and wake attempts. The delay is the device's ~300 ms advertising window each minute (up to ~4 minutes); do not press the button twice. Write frames and firmware 1.5.7 are unchanged. 91 HA regressions pass. This release contains integration code only, no firmware files.
 
 1.5.5 / HA0.6.20: before an explicit update or settings connection, discard this meter’s old ESPHome host service table. This avoids wasting an advertising cycle on a normal/OTA mode cache mismatch; retain capability reads and checked cache recovery. The optimization is in HA; firmware changes only its version. Metering, optics, sampling, sleep, battery, normal 300 ms/minute advertising, complete image writes and CRC are unchanged. Matching builds, firmware fault tests and 84 HA regressions pass; physical 1.5.4→1.5.5 OTA passed; measured results and limits follow. Publish OTA images only; full recovery remains local.

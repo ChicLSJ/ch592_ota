@@ -116,6 +116,9 @@ class Ch592OtaStatusSensor(Ch592OtaEntity):
             "verify_chunk": self.coordinator.data.get("verify_chunk"),
             "duration_s": self.coordinator.data.get("duration_s"),
             "message": self.coordinator.data.get("auto_note"),
+            "write_phase": self.coordinator.data.get("write_phase", "idle"),
+            "write_message": self.coordinator.data.get("write_message"),
+            "write_progress": self.coordinator.data.get("write_progress", 0),
             "wake_attempts": self.coordinator.data.get("wake_attempts"),
             "wake_elapsed_s": self.coordinator.data.get("wake_elapsed_s"),
             "wake_last_error": self.coordinator.data.get("wake_last_error"),
@@ -142,6 +145,10 @@ class Ch592OtaProgressSensor(Ch592OtaEntity):
 
     @property
     def native_value(self) -> int:
+        phase = self.coordinator.data.get("write_phase")
+        if phase not in (None, "idle"):
+            return int(self.coordinator.data.get("write_progress") or
+                       self.coordinator.data.get("progress", 0))
         return int(self.coordinator.data.get("progress", 0))
 
     @property

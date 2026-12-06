@@ -258,22 +258,50 @@ class Ch592OtaCoordinator:
 
         The 60 s advertising window makes a write take up to four minutes.
         Without a notification the button looks dead: the result only changes
-        in entity attributes. Reached through a bound method so the AST-based
-        unit tests (which load individual methods) stay inert.
+        in entity attributes. Use the service bus so a missing/renamed helper
+        can never abort the write itself; failures only go to the log.
         """
-        from homeassistant.components.persistent_notification import (
-            async_create as pn_create,
-            async_dismiss as pn_dismiss,
-        )
         notification_id = f"ch592_ota_{kind}_write"
-        if message is None:
-            pn_dismiss(self.hass, notification_id)
-            return
         title = (
             "CH592 燃气表写入燃气值" if kind == "gas"
             else "CH592 燃气表写入脉冲阈值"
         )
-        pn_create(self.hass, message, title=title, notification_id=notification_id)
+        try:
+            if message is None:
+                coro = self.hass.services.async_call(
+                    "persistent_notification", "dismiss",
+                    {"notification_id": notification_id},
+                )
+            else:
+                coro = self.hass.services.async_call(
+                    "persistent_notification", "create",
+                    {"notification_id": notification_id,
+                     "title": title, "message": message},
+                )
+            self.hass.async_create_task(coro)
+        except Exception as err:  # noqa: BLE001 - never abort a config write
+            _LOGGER.debug("写入提示发送失败: %s", err)
+
+    def _clear_write_state(self) -> None:
+        """Return the visible write state to idle after any terminal result."""
+        self.data.update(
+            write_phase="idle", write_message=None, write_progress=0,
+            status="idle", phase="idle", progress=0,
+        )
+        self._notify()
+
+    def _write_busy_error(self) -> HomeAssistantError:
+        """Explain a duplicate click with the live progress, not a bare refusal."""
+        detail = (
+            self.data.get("write_message")
+            or self.data.get("gas_result")
+            or self.data.get("threshold_result")
+            or "正在等待设备广播窗口"
+        )
+        return HomeAssistantError(
+            f"写入任务正在进行：{detail}。"
+            "请勿重复点击；如需中止请点「取消待写入」，或等本次结束后重试。"
+        )
 
     def _gas_pending_value(self) -> int | None:
         """The armed gas value, or None when nothing is armed / it expired."""
@@ -285,7 +313,7 @@ class Ch592OtaCoordinator:
             self.data["gas_pending"] = None
             self.data["gas_result"] = "待写入已超时取消"
             self._announce_write("gas", "燃气值写入超时，请重新点击写入")
-            self._notify()
+            self._clear_write_state()
             return None
         return int(value)  # type: ignore[arg-type]
 
@@ -303,7 +331,7 @@ class Ch592OtaCoordinator:
         if self._threshold_pending_value() is None and self._gas_task is not None:
             self._gas_task.cancel()
         self._announce_write("gas", None)
-        self._notify()
+        self._clear_write_state()
 
     async def async_set_gas(self, value_units: int) -> dict[str, object]:
         """Write now when the device is in OTA mode, otherwise arm it."""
@@ -311,14 +339,20 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"燃气值超出范围：{value_units / 1000:.3f} m³"
             )
+        if self.data.get("write_phase") not in (None, "idle"):
+            raise self._write_busy_error()
         if self._task is not None and not self._task.done():
             raise HomeAssistantError("升级进行中，请等升级完成后再写入燃气值")
         if self._gas_task is not None and not self._gas_task.done():
-            raise HomeAssistantError("写入任务正在进行，请完成后再操作")
+            raise self._write_busy_error()
 
         self.data["gas_target"] = int(value_units)
         self.data["gas_pending"] = int(value_units)
         self.data["gas_result"] = "已排队，等待设备广播窗口"
+        self.data.update(
+            write_phase="queued", write_message="已排队，等待设备广播窗口",
+            write_progress=0,
+        )
         self._gas_pending_until = (
             asyncio.get_running_loop().time() + GAS_SET_PENDING_SECONDS
         )
@@ -342,6 +376,8 @@ class Ch592OtaCoordinator:
 
     async def _async_write_gas(self, value_units: int) -> None:
         self.data["gas_result"] = "正在写入燃气值…"
+        self.data.update(write_phase="writing", write_message="正在写入燃气值…",
+                         write_progress=90)
         self._notify()
         try:
             await async_set_gas(self.hass, self.address, value_units)
@@ -349,7 +385,7 @@ class Ch592OtaCoordinator:
             message = f"写入失败: {err}"
             self.data["gas_result"] = message
             self._announce_write("gas", f"燃气值写入失败：{err}")
-            self._notify()
+            self._clear_write_state()
             raise HomeAssistantError(f"写入燃气值失败: {err}") from err
         result = f"已写入 {value_units / 1000:.3f} m³"
         self.data.update(
@@ -362,7 +398,7 @@ class Ch592OtaCoordinator:
         )
         self._gas_pending_until = 0.0
         self._announce_write("gas", result + "，设备已确认。")
-        self._notify()
+        self._clear_write_state()
 
     # ------------------------------------------------------- pulse threshold
 
@@ -376,7 +412,7 @@ class Ch592OtaCoordinator:
             self.data["threshold_pending"] = None
             self.data["threshold_result"] = "待写入已超时取消"
             self._announce_write("threshold", "脉冲阈值写入超时，请重新点击写入")
-            self._notify()
+            self._clear_write_state()
             return None
         return int(value)  # type: ignore[arg-type]
 
@@ -394,7 +430,7 @@ class Ch592OtaCoordinator:
         if self._gas_pending_value() is None and self._gas_task is not None:
             self._gas_task.cancel()
         self._announce_write("threshold", None)
-        self._notify()
+        self._clear_write_state()
 
     async def async_set_threshold(self, value: int) -> dict[str, object]:
         """Write now when the device is in OTA mode, otherwise arm it."""
@@ -402,14 +438,20 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"阈值超出范围：{value}（{THRESHOLD_MIN}~{THRESHOLD_MAX}）"
             )
+        if self.data.get("write_phase") not in (None, "idle"):
+            raise self._write_busy_error()
         if self._task is not None and not self._task.done():
             raise HomeAssistantError("升级进行中，请等升级完成后再调整阈值")
         if self._gas_task is not None and not self._gas_task.done():
-            raise HomeAssistantError("写入任务正在进行，请完成后再操作")
+            raise self._write_busy_error()
 
         self.data["threshold_target"] = int(value)
         self.data["threshold_pending"] = int(value)
         self.data["threshold_result"] = "已排队，等待设备广播窗口"
+        self.data.update(
+            write_phase="queued", write_message="已排队，等待设备广播窗口",
+            write_progress=0,
+        )
         self._threshold_pending_until = (
             asyncio.get_running_loop().time() + GAS_SET_PENDING_SECONDS
         )
@@ -431,6 +473,8 @@ class Ch592OtaCoordinator:
 
     async def _async_write_threshold(self, value: int) -> None:
         self.data["threshold_result"] = "正在写入脉冲阈值…"
+        self.data.update(write_phase="writing", write_message="正在写入脉冲阈值…",
+                         write_progress=90)
         self._notify()
         try:
             await async_set_threshold(self.hass, self.address, value)
@@ -438,7 +482,7 @@ class Ch592OtaCoordinator:
             message = f"写入失败: {err}"
             self.data["threshold_result"] = message
             self._announce_write("threshold", f"脉冲阈值写入失败：{err}")
-            self._notify()
+            self._clear_write_state()
             raise HomeAssistantError(f"写入阈值失败: {err}") from err
         # The device does not reboot for a threshold write, so OTA mode stays
         # on and a pending gas value can follow on the same session.
@@ -452,7 +496,7 @@ class Ch592OtaCoordinator:
         )
         self._threshold_pending_until = 0.0
         self._announce_write("threshold", result + "，设备已确认。")
-        self._notify()
+        self._clear_write_state()
 
     @callback
     def _maybe_apply_pending(self) -> None:
@@ -502,7 +546,7 @@ class Ch592OtaCoordinator:
             self.data["gas_pending"] = None
             self.data["threshold_pending"] = None
             self._gas_pending_until = self._threshold_pending_until = 0.0
-            self._notify()
+            self._clear_write_state()
         finally:
             self._gas_task = None
 
@@ -764,6 +808,11 @@ class Ch592OtaCoordinator:
         self._ota_ready.clear()
         if for_update:
             self.data.update(status="running", phase="waiting_ota", progress=0)
+        else:
+            self.data.update(
+                status="running", phase="waiting_write", progress=1,
+                write_phase="waiting", write_progress=1,
+            )
         self._notify()
         started = loop.time()
         deadline = started + REMOTE_WAKE_WAIT_SECONDS
@@ -775,21 +824,30 @@ class Ch592OtaCoordinator:
             self.data["wake_elapsed_s"] = round(elapsed, 1)
             if capable:
                 self.data["wake_attempts"] += 1
+            elapsed_s = int(elapsed)
             if capable:
                 self.data["auto_note"] = (
                     ("固件已校验，等待普通广播窗口自动开启 OTA，无须按 B"
                      if for_update else "等待普通广播窗口自动开启写值通道，无须按 B")
-                    + f"（已等 {int(elapsed)}s，第 {self.data['wake_attempts']} 次唤醒）"
+                    + f"（已等 {elapsed_s}s，第 {self.data['wake_attempts']} 次唤醒）"
                 )
             else:
                 self.data["auto_note"] = "旧固件请长按 B 约 10 秒；新版将自动开启 OTA"
-            self._notify()
-            if not for_update and capable:
-                self._announce_write(
-                    "gas" if self.data.get("gas_pending") is not None else "threshold",
-                    f"等待设备广播窗口…已等 {int(elapsed)}s，"
-                    f"第 {self.data['wake_attempts']} 次唤醒，最长约 4 分钟。",
+            if not for_update:
+                wait_text = (
+                    f"等待设备广播窗口…已等 {elapsed_s}s，"
+                    f"第 {self.data['wake_attempts']} 次唤醒，最长约 4 分钟"
                 )
+                self.data.update(
+                    write_phase="waiting", write_message=wait_text,
+                    write_progress=min(89, max(1, int(elapsed / 240 * 89))),
+                )
+                if capable:
+                    self._announce_write(
+                        "gas" if self.data.get("gas_pending") is not None else "threshold",
+                        wait_text + "。无须按 B；可点「取消待写入」放弃。",
+                    )
+            self._notify()
             no_path = False
             self._adv_seen.clear()
             # Pre-arm the central so its radio can connect within 300 ms.
