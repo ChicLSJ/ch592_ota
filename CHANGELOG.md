@@ -1,3 +1,9 @@
+# 0.6.27
+
+修复 HA Core 或集成重载后，脉冲阈值输入草稿丢失并回到默认值的问题。仅恢复明确保存的阈值草稿，不把设备回读值或旧版默认值误当成待写入值；固件与设备阈值不受影响。升级后首次若仍未恢复旧草稿，请重新输入一次目标值，此后重启会保留。
+
+Fix pulse-threshold drafts reverting to the default after a Home Assistant Core restart or integration reload. Restore only an explicitly saved draft, never a device-reported value or a legacy default. Firmware and the device threshold are unchanged. If a draft from an older integration version is not restored on first upgrade, enter it once; subsequent restarts preserve it.
+
 # 0.6.26
 
 修复「写入成功没有提示」（仅 HA 集成，固件 1.5.7 不动）：

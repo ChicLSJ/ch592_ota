@@ -14,6 +14,7 @@ from homeassistant.const import UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     GAS_MAX_UNITS,
@@ -90,7 +91,7 @@ class Ch592GasTargetNumber(NumberEntity):
         }
 
 
-class Ch592ThresholdNumber(NumberEntity):
+class Ch592ThresholdNumber(NumberEntity, RestoreEntity):
     """Draft for the TCRT5000 pulse threshold (firmware >= 1.4.1).
 
     Like the gas target this never writes the device on its own: the "Write
@@ -113,6 +114,15 @@ class Ch592ThresholdNumber(NumberEntity):
         self._attr_unique_id = f"{self._address}_threshold"
 
     async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last_state := await self.async_get_last_state()) is not None:
+            target = last_state.attributes.get("threshold_target")
+            try:
+                target = int(target) if target is not None else None
+            except (TypeError, ValueError):
+                target = None
+            if target is not None and THRESHOLD_MIN <= target <= THRESHOLD_MAX:
+                self.coordinator.set_threshold_target(target)
         self.async_on_remove(
             self.coordinator.async_add_listener(self.async_write_ha_state)
         )
@@ -139,6 +149,7 @@ class Ch592ThresholdNumber(NumberEntity):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return {
+            "threshold_target": self.coordinator.data.get("threshold_target"),
             "device_threshold": self.coordinator.data.get("threshold"),
             "pending_threshold": self.coordinator.data.get("threshold_pending"),
             "last_result": self.coordinator.data.get("threshold_result"),
