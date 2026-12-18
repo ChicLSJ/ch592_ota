@@ -207,7 +207,7 @@ class CalibrationSensor(Ch592OtaEntity):
         self._attr_translation_key = key
         self._attr_unique_id = f"{self._address}_{key}"
         if key in {"quality", "gap", "noise", "adc_min", "adc_max", "threshold"}:
-            self._attr_entity_registry_visible_default = False
+            self._attr_entity_registry_enabled_default = False
         if key == "cal_progress":
             self._attr_native_unit_of_measurement = PERCENTAGE
 

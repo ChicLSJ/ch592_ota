@@ -26,7 +26,7 @@ MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 class Ch592OtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the initial configuration."""
 
-    VERSION = 2
+    VERSION = 3
 
     async def async_step_user(self, user_input=None):
         errors: dict[str, str] = {}

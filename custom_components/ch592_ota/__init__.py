@@ -119,10 +119,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Move detailed calibration readings into the diagnostic report view."""
-    if entry.version > 2:
+    """Collapse detailed calibration entities into the disabled entity list."""
+    if entry.version > 3:
         return False
-    if entry.version < 2:
+    if entry.version < 3:
         registry = er.async_get(hass)
         address = entry.data[CONF_ADDRESS]
         for key in LEGACY_DIAGNOSTIC_KEYS:
@@ -132,11 +132,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if entity_id is None:
                 continue
             entity = registry.async_get(entity_id)
-            if entity is not None and entity.hidden_by is None:
+            if entity is not None and entity.disabled_by is None:
                 registry.async_update_entity(
-                    entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+                    entity_id,
+                    hidden_by=None,
+                    disabled_by=er.RegistryEntryDisabler.INTEGRATION,
                 )
-        hass.config_entries.async_update_entry(entry, version=2)
+        hass.config_entries.async_update_entry(entry, version=3)
     return True
 
 
