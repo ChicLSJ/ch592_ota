@@ -29,7 +29,8 @@ from .ble_ota import (
     async_set_threshold,
 )
 from .bthome import has_bthome_data, parse_bthome_fields, raw_advertisement_fields
-from .remote_wake import async_request_remote_ota
+from .calibration import Calibration
+from .remote_wake import async_request_remote_ota, normal_connection
 from .const import (
     CONF_AUTO_INSTALL,
     CONF_FIRMWARE,
@@ -107,6 +108,28 @@ class Ch592OtaCoordinator:
         self.data["threshold_result"] = None
         self._threshold_pending_until = 0.0
 
+        self.calibration = Calibration(
+            self.data, self._notify, lambda: normal_connection(hass, self.address),
+            hass.async_create_task,
+        )
+
+    async def async_calibration_action(self, action: str) -> None:
+        if action not in ("cancel", "next") and (
+            any(task and not task.done() for task in (self._task, self._auto_task, self._gas_task))
+            or self._gas_pending_value() is not None
+            or self._threshold_pending_value() is not None
+            or self.data.get("ota_mode")
+        ):
+            raise HomeAssistantError("请等待升级或配置写入完成并返回普通模式")
+        try:
+            await self.calibration.press(action)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    def _check_normal_connection(self) -> None:
+        if self.calibration.busy:
+            raise HomeAssistantError("校准或诊断中，请先取消或等待完成")
+
     # ------------------------------------------------------------- lifecycle
 
     async def async_start(self) -> None:
@@ -126,6 +149,7 @@ class Ch592OtaCoordinator:
         if self._gas_task is not None and not self._gas_task.done():
             self._gas_task.cancel()
             await asyncio.gather(self._gas_task, return_exceptions=True)
+        await self.calibration.press("cancel")
         await self.async_abort(quiet=True)
 
     # -------------------------------------------------------------- listeners
@@ -345,6 +369,7 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"燃气值超出范围：{value_units / 1000:.3f} m³"
             )
+        self._check_normal_connection()
         if self.data.get("write_phase") in ("queued", "waiting", "writing"):
             raise self._write_busy_error()
         if self._task is not None and not self._task.done():
@@ -444,6 +469,7 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError(
                 f"阈值超出范围：{value}（{THRESHOLD_MIN}~{THRESHOLD_MAX}）"
             )
+        self._check_normal_connection()
         if self.data.get("write_phase") in ("queued", "waiting", "writing"):
             raise self._write_busy_error()
         if self._task is not None and not self._task.done():
@@ -507,6 +533,8 @@ class Ch592OtaCoordinator:
     @callback
     def _maybe_apply_pending(self) -> None:
         """Write the armed threshold and/or gas value once OTA mode appears."""
+        if self.calibration.busy:
+            return
         if (
             self._gas_pending_value() is None
             and self._threshold_pending_value() is None
@@ -572,6 +600,9 @@ class Ch592OtaCoordinator:
         Every skip reason is recorded in ``auto_note`` so the decision is
         visible on ``binary_sensor.*_ota_mode`` instead of only in the log.
         """
+        if self.calibration.busy:
+            return
+
         def skip(reason: str) -> None:
             self.data["auto_note"] = reason
             _LOGGER.info("自动升级未启动: %s", reason)
@@ -668,6 +699,7 @@ class Ch592OtaCoordinator:
             raise HomeAssistantError("已有 OTA 任务正在运行")
         if self._gas_task is not None and not self._gas_task.done():
             raise HomeAssistantError("正在写入配置，请完成后再更新固件")
+        self._check_normal_connection()
         if chunk is not None:
             chunk = int(chunk)
             if chunk % 16 or not 16 <= chunk <= 64:
@@ -703,6 +735,7 @@ class Ch592OtaCoordinator:
                 f"固件 CRC32 不匹配: 元数据 {expected_crc}, 实际 {actual_crc}"
             )
 
+        self._check_normal_connection()
         target = version or meta.get(CONF_VERSION) or None
         self._run_started = asyncio.get_running_loop().time()
         self.data.update(

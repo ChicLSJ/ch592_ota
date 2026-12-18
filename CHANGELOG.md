@@ -1,3 +1,9 @@
+# 0.6.28
+
+新增 HA 端智能校准与按需诊断入口：提供自动校准、分步确认、取消、读取诊断和恢复默认阈值按钮，并显示校准状态、进度与传感器信号数据。校准通过普通模式蓝牙连接完成，合格后自动保存并回读验证。本次只发布 HA 集成，不含固件镜像；配套固件完成实机验证后再单独发布。
+
+Add Home Assistant controls for guided sensor calibration and on-demand diagnostics, including start, next, cancel, diagnostic read and default-threshold reset buttons, plus calibration status, progress and sensor measurements. Calibration uses a normal-mode Bluetooth connection and automatically saves and verifies a passing result. This release contains the HA integration only. The firmware image will be released separately after hardware validation.
+
 # 0.6.27
 
 修复 HA Core 或集成重载后，脉冲阈值输入草稿丢失并回到默认值的问题。仅恢复明确保存的阈值草稿，不把设备回读值或旧版默认值误当成待写入值；固件与设备阈值不受影响。升级后首次若仍未恢复旧草稿，请重新输入一次目标值，此后重启会保留。

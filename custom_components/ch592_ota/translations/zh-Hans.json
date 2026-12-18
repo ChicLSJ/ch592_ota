@@ -43,6 +43,33 @@
       },
       "write_status": {
         "name": "写入状态"
+      },
+      "cal_status": {
+        "name": "校准状态"
+      },
+      "cal_progress": {
+        "name": "校准进度"
+      },
+      "quality": {
+        "name": "信号质量"
+      },
+      "gap": {
+        "name": "黑白差值"
+      },
+      "noise": {
+        "name": "噪声"
+      },
+      "adc_min": {
+        "name": "ADC最小值"
+      },
+      "adc_max": {
+        "name": "ADC最大值"
+      },
+      "threshold": {
+        "name": "当前阈值"
+      },
+      "diagnostic_time": {
+        "name": "最近诊断时间"
       }
     },
     "update": {
@@ -70,6 +97,21 @@
       },
       "cancel_pending": {
         "name": "取消待写入"
+      },
+      "cal_start": {
+        "name": "开始自动校准"
+      },
+      "cal_next": {
+        "name": "下一步（确认）"
+      },
+      "cal_cancel": {
+        "name": "取消校准"
+      },
+      "cal_reset": {
+        "name": "恢复默认阈值（500）"
+      },
+      "cal_diagnostics": {
+        "name": "读取诊断"
       }
     },
     "number": {

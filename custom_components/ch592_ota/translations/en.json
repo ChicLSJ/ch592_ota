@@ -43,6 +43,33 @@
       },
       "write_status": {
         "name": "Write status"
+      },
+      "cal_status": {
+        "name": "Calibration status"
+      },
+      "cal_progress": {
+        "name": "Calibration progress"
+      },
+      "quality": {
+        "name": "Signal quality"
+      },
+      "gap": {
+        "name": "Signal gap"
+      },
+      "noise": {
+        "name": "Noise"
+      },
+      "adc_min": {
+        "name": "ADC minimum"
+      },
+      "adc_max": {
+        "name": "ADC maximum"
+      },
+      "threshold": {
+        "name": "Current threshold"
+      },
+      "diagnostic_time": {
+        "name": "Last diagnostic snapshot"
       }
     },
     "update": {
@@ -70,6 +97,21 @@
       },
       "cancel_pending": {
         "name": "Cancel pending writes"
+      },
+      "cal_start": {
+        "name": "Start calibration"
+      },
+      "cal_next": {
+        "name": "Next (confirm)"
+      },
+      "cal_cancel": {
+        "name": "Cancel calibration"
+      },
+      "cal_reset": {
+        "name": "Restore default threshold (500)"
+      },
+      "cal_diagnostics": {
+        "name": "Read diagnostics"
       }
     },
     "number": {

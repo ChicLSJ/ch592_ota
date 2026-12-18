@@ -24,6 +24,8 @@ async def async_setup_entry(
     coordinator: Ch592OtaCoordinator = entry.runtime_data
     async_add_entities(
         [
+            *(CalibrationSensor(coordinator, entry, key)
+              for key in "cal_status cal_progress quality gap noise adc_min adc_max threshold diagnostic_time".split()),
             Ch592FirmwareVersionSensor(coordinator, entry),
             Ch592OtaStatusSensor(coordinator, entry),
             Ch592OtaProgressSensor(coordinator, entry),
@@ -192,3 +194,27 @@ class Ch592WriteStatusSensor(Ch592OtaEntity):
             "threshold_result": self.coordinator.data.get("threshold_result"),
         }
 
+
+
+class CalibrationSensor(Ch592OtaEntity):
+    """Last calibration measurements and explicit diagnostic snapshot."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry, key):
+        super().__init__(coordinator, entry)
+        self.key = key
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{self._address}_{key}"
+        if key == "cal_progress":
+            self._attr_native_unit_of_measurement = PERCENTAGE
+
+    @property
+    def native_value(self):
+        return self.coordinator.data.get(self.key)
+
+    @property
+    def extra_state_attributes(self):
+        if self.key == "diagnostic_time":
+            return self.coordinator.data.get("snapshot")
+        return None

@@ -21,6 +21,8 @@ async def async_setup_entry(
     coordinator: Ch592OtaCoordinator = entry.runtime_data
     async_add_entities(
         [
+            *(CalibrationButton(coordinator, key)
+              for key in "start next cancel reset diagnostics".split()),
             Ch592FirmwareCheckButton(coordinator),
             Ch592OtaAbortButton(coordinator),
             Ch592WriteGasButton(coordinator),
@@ -219,3 +221,36 @@ class Ch592CancelPendingButton(ButtonEntity):
         self.coordinator.cancel_gas()
         self.coordinator.cancel_threshold()
 
+
+
+class CalibrationButton(ButtonEntity):
+    """Explicit normal-mode operations; never wake on state refresh."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, action):
+        self.coordinator = coordinator
+        self.action = action
+        self._attr_translation_key = f"cal_{action}"
+        self._attr_unique_id = f"{coordinator.address}_cal_{action}"
+
+    async def async_added_to_hass(self):
+        self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
+
+    @property
+    def device_info(self):
+        return build_device_info(self.coordinator)
+
+    @property
+    def available(self):
+        session = self.coordinator.calibration
+        if self.action == "next":
+            return session.waiting
+        if self.action == "cancel":
+            return session.busy
+        return not session.busy
+
+    async def async_press(self):
+        await self.coordinator.async_calibration_action(self.action)

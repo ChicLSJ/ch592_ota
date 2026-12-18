@@ -53,8 +53,8 @@ The device stores the new image in Image B, verifies it, and lets the IAP copy i
 
 | Item | Value |
 |---|---|
-| Integration | **0.6.17** |
-| Firmware manifest | **1.5.2** |
+| Integration | **0.6.28** |
+| Firmware | **No firmware image included; firmware release follows hardware validation** |
 | Typical update time | 1.4.9 to 1.5.0: **158.3 s** (wake 77.0, connect/erase 4.6, upload 31.3, verify 37.4, reboot 8.1) |
 | OTA supply test | CR2032, **3.04 V**, no brownout |
 
