@@ -17,7 +17,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from .const import (
     CONF_CHUNK,
@@ -41,6 +41,7 @@ from .firmware import FirmwareCloudCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["binary_sensor", "button", "number", "sensor", "update"]
+LEGACY_DIAGNOSTIC_KEYS = ("quality", "gap", "noise", "adc_min", "adc_max", "threshold")
 
 FLASH_SCHEMA = vol.Schema(
     {
@@ -114,6 +115,28 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = getattr(entry, "runtime_data", None)
     if coordinator is not None:
         await coordinator.async_stop()
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Move detailed calibration readings into the diagnostic report view."""
+    if entry.version > 2:
+        return False
+    if entry.version < 2:
+        registry = er.async_get(hass)
+        address = entry.data[CONF_ADDRESS]
+        for key in LEGACY_DIAGNOSTIC_KEYS:
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{address}_{key}"
+            )
+            if entity_id is None:
+                continue
+            entity = registry.async_get(entity_id)
+            if entity is not None and entity.hidden_by is None:
+                registry.async_update_entity(
+                    entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+                )
+        hass.config_entries.async_update_entry(entry, version=2)
     return True
 
 

@@ -7,7 +7,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components.bluetooth import async_ble_device_from_address
 
 from .ble_ota import OtaError
@@ -26,15 +26,20 @@ async def normal_connection(hass, address: str):
         raise OtaError("尚未发现可连接的普通蓝牙广播")
     client = None
     try:
-        # establish_connection overrides connect(timeout=...) with 20 seconds,
-        # even when its constructor receives timeout=75. Keep one continuous
-        # connection request armed across the meter's minute-long interval.
-        # The coordinator already owns retries, cancellation and the deadline.
-        client = BleakClientWithServiceCache(device, timeout=75.0)
-        try:
-            await client.connect(timeout=75.0, dangerous_use_bleak_cache=False)
-        except TimeoutError as err:
-            raise OtaError("等待蓝牙连接超时") from err
+        # Retry transient GATT connection errors. Four bounded attempts span
+        # the device's minute-spaced normal advertisement window.
+        async with asyncio.timeout(95.0):
+            client = await establish_connection(
+                BleakClientWithServiceCache,
+                device,
+                address,
+                max_attempts=4,
+                use_services_cache=False,
+                ble_device_callback=lambda: async_ble_device_from_address(
+                    hass, address, connectable=True
+                ),
+                timeout=75.0,
+            )
         yield client
     except BleakError:
         if client is not None and client.is_connected:

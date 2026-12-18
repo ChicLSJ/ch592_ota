@@ -189,6 +189,7 @@ class Calibration:
             return
         if self.busy or action not in ("start", "reset", "diagnostics"):
             raise ValueError("操作进行中，请先取消或等待完成")
+        self.data["cal_error"] = None
         self.task = self.create_task(self.run(action))
         self.task.add_done_callback(lambda _: self.notify())
         self.notify()
@@ -215,13 +216,13 @@ class Calibration:
             async with asyncio.timeout(330):
                 await self._run_connected(action)
         except self.connection_error_types as err:
-            self.status(f"蓝牙连接失败：{err}"[:250])
+            self.status("蓝牙连接失败", cal_error=str(err)[:250])
         except OldFirmwareError as err:
-            self.status(str(err)[:250])
+            self.status("旧固件不支持校准诊断", cal_error=str(err)[:250])
         except BluetoothServiceMissingError as err:
-            self.status(str(err)[:250])
+            self.status("蓝牙服务或特征缺失", cal_error=str(err)[:250])
         except ProtocolIncompatibleError as err:
-            self.status(f"协议不兼容：{err}"[:250])
+            self.status("协议不兼容", cal_error=str(err)[:250])
         except TimeoutError:
             self.status("操作超时，请重新开始")
         except Exception as err:
@@ -263,7 +264,7 @@ class Calibration:
         snapshot = dict(zip(FIELDS, DIAGNOSTICS.unpack(raw), strict=True))
         snapshot.update(pending=bool(snapshot["flags"] & 1), valid=bool(snapshot["flags"] & 2))
         self.status("诊断读取完成", snapshot=snapshot, threshold=snapshot["threshold"],
-                    diagnostic_time=datetime.now(timezone.utc).isoformat())
+                    diagnostic_time=datetime.now(timezone.utc).isoformat(), cal_error=None)
 
     async def configure(self, client, action, char=None):
         char = char or characteristic(client, "0000fee5")

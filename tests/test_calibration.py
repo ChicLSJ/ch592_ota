@@ -165,7 +165,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(attempts, 2)
         self.assertEqual(len(self.cache_clears), 1)
-        self.assertIn('旧固件 1.6.2', self.data['cal_status'])
+        self.assertEqual(self.data['cal_status'], '旧固件不支持校准诊断')
+        self.assertIn('旧固件 1.6.2', self.data['cal_error'])
 
     async def test_missing_service_is_distinguished_from_old_firmware(self):
         self.services = [SimpleNamespace(uuid='0000fee2' + cal.BASE, characteristics=[])]
@@ -174,8 +175,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.press('diagnostics')
         await self.session.task
 
-        self.assertIn('蓝牙特征缺失', self.data['cal_status'])
-        self.assertIn('没有 FEE4', self.data['cal_status'])
+        self.assertEqual(self.data['cal_status'], '蓝牙服务或特征缺失')
+        self.assertIn('蓝牙特征缺失', self.data['cal_error'])
+        self.assertIn('没有 FEE4', self.data['cal_error'])
         self.assertEqual(len(self.cache_clears), 1)
 
     async def test_stale_firmware_version_is_not_used_for_classification(self):
@@ -186,8 +188,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.press('diagnostics')
         await self.session.task
 
-        self.assertIn('蓝牙服务缺失', self.data['cal_status'])
-        self.assertIn('当前广播版本 未知', self.data['cal_status'])
+        self.assertEqual(self.data['cal_status'], '蓝牙服务或特征缺失')
+        self.assertIn('蓝牙服务缺失', self.data['cal_error'])
+        self.assertIn('当前广播版本 未知', self.data['cal_error'])
 
     async def test_bluetooth_connection_failure_has_own_status(self):
         @asynccontextmanager
@@ -199,6 +202,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.press('diagnostics')
         await self.session.task
         self.assertIn('蓝牙连接失败', self.data['cal_status'])
+        self.assertIn('代理未连接', self.data['cal_error'])
 
     async def test_cancel_and_exclusion(self):
         await self.start()

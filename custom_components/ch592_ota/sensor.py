@@ -206,15 +206,37 @@ class CalibrationSensor(Ch592OtaEntity):
         self.key = key
         self._attr_translation_key = key
         self._attr_unique_id = f"{self._address}_{key}"
+        if key in {"quality", "gap", "noise", "adc_min", "adc_max", "threshold"}:
+            self._attr_entity_registry_visible_default = False
         if key == "cal_progress":
             self._attr_native_unit_of_measurement = PERCENTAGE
 
     @property
     def native_value(self):
+        if self.key == "diagnostic_time":
+            return "已读取" if self.coordinator.data.get("snapshot") else "未读取"
         return self.coordinator.data.get(self.key)
 
     @property
     def extra_state_attributes(self):
+        if self.key == "cal_status":
+            return {
+                "错误详情": self.coordinator.data.get("cal_error"),
+                "信号质量": self.coordinator.data.get("quality"),
+                "黑白差值": self.coordinator.data.get("gap"),
+                "噪声": self.coordinator.data.get("noise"),
+                "ADC最小值": self.coordinator.data.get("adc_min"),
+                "ADC最大值": self.coordinator.data.get("adc_max"),
+                "当前阈值": self.coordinator.data.get("threshold"),
+            }
         if self.key == "diagnostic_time":
-            return self.coordinator.data.get("snapshot")
+            return {
+                "最近诊断时间": self.coordinator.data.get("diagnostic_time"),
+                **(self.coordinator.data.get("snapshot") or {}),
+                "信号质量": self.coordinator.data.get("quality"),
+                "黑白差值": self.coordinator.data.get("gap"),
+                "噪声": self.coordinator.data.get("noise"),
+                "ADC最小值": self.coordinator.data.get("adc_min"),
+                "ADC最大值": self.coordinator.data.get("adc_max"),
+            }
         return None

@@ -69,7 +69,7 @@
         "name": "Current threshold"
       },
       "diagnostic_time": {
-        "name": "Last diagnostic snapshot"
+        "name": "Diagnostic report"
       }
     },
     "update": {

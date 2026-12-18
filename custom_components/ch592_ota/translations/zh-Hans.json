@@ -69,7 +69,7 @@
         "name": "当前阈值"
       },
       "diagnostic_time": {
-        "name": "最近诊断时间"
+        "name": "诊断报告"
       }
     },
     "update": {
