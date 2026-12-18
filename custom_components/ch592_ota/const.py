@@ -69,7 +69,7 @@ GAS_SET_PENDING_SECONDS = 15 * 60
 # Pulse threshold written over the OTA channel (firmware >= 1.4.1). The default
 # matches the firmware's compiled-in value; lower is more sensitive but counts
 # noise, higher misses pulses.
-THRESHOLD_DEFAULT = 100
+THRESHOLD_DEFAULT = 500
 THRESHOLD_MIN = 20
 THRESHOLD_MAX = 2000
 

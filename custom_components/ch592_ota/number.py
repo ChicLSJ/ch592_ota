@@ -18,7 +18,6 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     GAS_MAX_UNITS,
-    THRESHOLD_DEFAULT,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -104,7 +103,8 @@ class Ch592ThresholdNumber(NumberEntity, RestoreEntity):
     _attr_icon = "mdi:tune-variant"
     _attr_native_min_value = THRESHOLD_MIN
     _attr_native_max_value = THRESHOLD_MAX
-    _attr_native_step = 10
+    _attr_native_step = 1
+    _attr_suggested_display_precision = 0
     _attr_mode = NumberMode.BOX
     _attr_entity_category = EntityCategory.CONFIG
 
@@ -141,7 +141,7 @@ class Ch592ThresholdNumber(NumberEntity, RestoreEntity):
         if target is not None:
             return int(target)  # type: ignore[arg-type]
         device = self.coordinator.data.get("threshold")
-        return int(device) if device is not None else THRESHOLD_DEFAULT  # type: ignore[arg-type]
+        return int(device) if device is not None else None  # type: ignore[arg-type]
 
     async def async_set_native_value(self, value: float) -> None:
         self.coordinator.set_threshold_target(int(round(value)))

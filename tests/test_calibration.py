@@ -18,8 +18,10 @@ class ConnectionFailure(Exception):
     pass
 
 
-def packet(stage=0, samples=0, threshold=300):
-    return struct.pack('<BB6H', stage, samples, 800, 25, 420, threshold, 120, 920)
+def packet(stage=0, samples=0, threshold=300, *, gap=800, noise=25,
+           proposal=420, minimum=120, maximum=920):
+    return struct.pack('<BB6H', stage, samples, gap, noise, proposal,
+                       threshold, minimum, maximum)
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
@@ -27,6 +29,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.services = [SimpleNamespace(uuid='0000fee2' + cal.BASE, characteristics=[
             SimpleNamespace(uuid=prefix + cal.BASE) for prefix in ('0000fee4', '0000fee5')])]
         self.writes = []
+        self.frames = []
         self.reads = [packet(), packet(8)]
         self.is_connected = False
         self.data = {}
@@ -39,6 +42,10 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             clear_cache=self.clear_cache,
             connection_error_types=(ConnectionFailure,),
         )
+        async def no_wait(_duration):
+            return None
+
+        self.session.sleep = no_wait
 
     @asynccontextmanager
     async def connect(self):
@@ -61,7 +68,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def write_gatt_char(self, char, value, response):
         self.assertTrue(response)
         self.assertEqual(char.uuid, '0000fee5' + cal.BASE)
-        command, = value
+        self.frames.append(bytes(value))
+        command = value[0]
         self.writes.append(command)
 
     async def start(self):
@@ -81,6 +89,28 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.task
         self.assertFalse(self.is_connected)
 
+    async def complete_adaptive(self, stage=5, actual=500):
+        self.reads = [
+            packet(proposal=cal.ADAPTIVE_CAPABILITIES),
+            packet(stage=8),
+            *(packet(stage=1, samples=samples) for samples in range(21)),
+            *(packet(stage=2, samples=samples) for samples in range(20)),
+            packet(stage=stage, samples=20, gap=1286, noise=357,
+                   proposal=500, minimum=8, maximum=1655),
+            packet(threshold=actual),
+        ]
+        await self.session.press('start')
+        await asyncio.sleep(0)
+        await self.session.press('next')
+        for _ in range(20):
+            if self.session.waiting:
+                break
+            await asyncio.sleep(0)
+        self.assertTrue(self.session.waiting)
+        await self.session.press('next')
+        await self.session.task
+        self.assertFalse(self.is_connected)
+
     async def test_valid(self):
         await self.complete(5)
         self.assertEqual(self.writes, [16, 1, 2, 3, 4, 165])
@@ -91,6 +121,66 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_unstable(self):
         await self.complete(6)
         self.assertEqual(self.writes, [16, 1, 2, 3, 4, 0])
+
+    async def test_adaptive_sample_saves_with_large_noise(self):
+        self.data['threshold_target'] = 357
+        await self.complete_adaptive()
+        self.assertEqual(self.writes, [16, 17, 2, 165])
+        self.assertEqual(self.data['threshold'], 500)
+        self.assertEqual(self.data['threshold_target'], 357)
+        self.assertEqual(self.data['threshold_result'],
+                         '自动校准完成，阈值 500 已保存并回读确认')
+        self.assertEqual(self.data['cal_progress'], 100)
+        self.assertEqual(self.data['noise'], 357)
+
+    async def test_manual_threshold_uses_ordinary_mode_and_verifies(self):
+        self.reads = [
+            packet(proposal=cal.ADAPTIVE_CAPABILITIES),
+            packet(threshold=357),
+        ]
+        self.data['threshold_target'] = 357
+        self.session.start_threshold_write(357)
+        await self.session.task
+
+        self.assertEqual(self.frames, [struct.pack('<BHBB', 0x51, 357, 0xA5, 0x5A)])
+        self.assertEqual(self.data['threshold'], 357)
+        self.assertEqual(self.data['threshold_target'], 357)
+        self.assertEqual(self.data['write_phase'], 'done')
+        self.assertIn('已保存并回读确认', self.data['threshold_result'])
+
+    async def test_manual_threshold_readback_mismatch_fails(self):
+        self.reads = [
+            packet(proposal=cal.ADAPTIVE_CAPABILITIES),
+            packet(threshold=500),
+        ]
+        self.session.start_threshold_write(357)
+        await self.session.task
+
+        self.assertEqual(self.data['threshold'], 500)
+        self.assertEqual(self.data['write_phase'], 'failed')
+        self.assertIn('回读验证失败', self.data['threshold_result'])
+
+    async def test_manual_threshold_rejects_legacy_protocol(self):
+        self.reads = [packet()]
+        self.session.start_threshold_write(357)
+        await self.session.task
+
+        self.assertFalse(self.writes)
+        self.assertEqual(self.data['write_phase'], 'failed')
+        self.assertIn('不支持普通模式手动写阈值', self.data['threshold_result'])
+
+    async def test_adaptive_overlap_keeps_device_threshold(self):
+        await self.complete_adaptive(stage=6)
+        self.assertEqual(self.writes, [16, 17, 2, 0])
+        self.assertEqual(self.data['threshold'], 300)
+        self.assertEqual(self.data['quality'], '信号仍重叠')
+        self.assertLess(self.data['cal_progress'], 100)
+
+    async def test_adaptive_readback_mismatch_is_not_success(self):
+        await self.complete_adaptive(actual=300)
+        self.assertIn('回读验证失败', self.data['cal_status'])
+        self.assertEqual(self.data['threshold'], 300)
+        self.assertNotEqual(self.data['cal_progress'], 100)
 
     async def test_early_ambient(self):
         self.reads.append(packet(7, 2))

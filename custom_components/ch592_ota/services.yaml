@@ -79,10 +79,10 @@ cancel_gas:
 set_threshold:
   name: Set pulse threshold
   description: >-
-    Write the TCRT5000 pulse threshold into the device's DataFlash over the OTA
-    channel (firmware 1.4.1+). Firmware 1.4.7+ is woken automatically only after
-    this explicit action. Older firmware needs B held for about 10 seconds
-    within 15 minutes. Editing the draft alone starts no connection.
+    Write the TCRT5000 pulse threshold into the device's DataFlash. Firmware
+    1.6.4+ uses the normal Bluetooth service and verifies the saved value.
+    Older firmware retains the OTA-channel write method. Editing the draft
+    alone starts no connection.
   fields:
     address:
       name: Bluetooth address
@@ -94,13 +94,13 @@ set_threshold:
       name: Threshold
       description: >-
         Detection margin required for one pulse. Lower is more sensitive but
-        counts noise; higher misses pulses. Default 100.
+        counts noise; higher misses pulses. Range 20 to 2000, step 1.
       example: 100
       selector:
         number:
           min: 20
           max: 2000
-          step: 10
+          step: 1
           mode: box
 cancel_threshold:
   name: Cancel pending threshold write

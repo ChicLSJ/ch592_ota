@@ -227,11 +227,20 @@ class CalibrationSensor(Ch592OtaEntity):
                 "噪声": self.coordinator.data.get("noise"),
                 "ADC最小值": self.coordinator.data.get("adc_min"),
                 "ADC最大值": self.coordinator.data.get("adc_max"),
-                "当前阈值": self.coordinator.data.get("threshold"),
+                "设备当前阈值": self.coordinator.data.get("threshold"),
+                "手动输入阈值": self.coordinator.data.get("threshold_target"),
+                "待写入阈值": self.coordinator.data.get("threshold_pending"),
+                "写入结果": self.coordinator.data.get("threshold_result"),
+                "自动建议阈值": self.coordinator.data.get("cal_proposal"),
             }
         if self.key == "diagnostic_time":
             return {
                 "最近诊断时间": self.coordinator.data.get("diagnostic_time"),
+                "设备当前阈值": self.coordinator.data.get("threshold"),
+                "手动输入阈值": self.coordinator.data.get("threshold_target"),
+                "待写入阈值": self.coordinator.data.get("threshold_pending"),
+                "写入结果": self.coordinator.data.get("threshold_result"),
+                "自动建议阈值": self.coordinator.data.get("cal_proposal"),
                 **(self.coordinator.data.get("snapshot") or {}),
                 "信号质量": self.coordinator.data.get("quality"),
                 "黑白差值": self.coordinator.data.get("gap"),

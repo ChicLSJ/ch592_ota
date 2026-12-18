@@ -11,6 +11,9 @@ _LOGGER = logging.getLogger(__name__)
 BASE = "-0000-1000-8000-00805f9b34fb"
 SERVICE_UUID = "0000fee2" + BASE
 MINIMUM_FIRMWARE = (1, 6, 3)
+# The idle FEE5 reply uses the otherwise empty proposal field for capabilities.
+ADAPTIVE_CAPABILITIES = 0xCA03
+ADAPTIVE_SAMPLES = 20
 DIAGNOSTICS = struct.Struct("<4B5I6HI")
 FIELDS = ("version reset flags battery uptime_seconds pulses guards saves failures "
           "low high current_adc min_mv current_mv threshold gas_milli").split()
@@ -120,14 +123,14 @@ def _missing_characteristic_message(error, version):
     )
 
 
-async def read(client, char):
+async def read(client, char, *, sample_limit=20):
     raw = await client.read_gatt_char(char)
     if len(raw) != 14:
         raise ProtocolIncompatibleError(
             f"FEE5 校准协议长度不兼容：应为 14 字节，实际为 {len(raw)} 字节"
         )
     result = Reading(*struct.unpack("<BB6H", raw))
-    if result.stage not in range(9) or result.samples > 10:
+    if result.stage not in range(9) or result.samples > sample_limit:
         raise ProtocolIncompatibleError(
             f"FEE5 校准协议字段不兼容：阶段 {result.stage}，样本数 {result.samples}"
         )
@@ -139,7 +142,7 @@ async def write(client, char, command):
 
 
 class Calibration:
-    """One task owns the connection across all four user prompts."""
+    """One task owns the connection until the result is verified or cancelled."""
 
     def __init__(
         self,
@@ -150,6 +153,7 @@ class Calibration:
         *,
         clear_cache=None,
         connection_error_types=(),
+        write_finished=None,
     ):
         self.data = data
         self.notify = notify
@@ -157,7 +161,11 @@ class Calibration:
         self.create_task = create_task
         self.clear_cache = clear_cache
         self.connection_error_types = connection_error_types
+        self.write_finished = write_finished
         self.task = None
+        self.saving = False
+        self.manual_threshold_write = False
+        self.sleep = asyncio.sleep
         self.waiting = False
         self.advance = asyncio.Event()
         self.data.update(cal_status="空闲", cal_progress=0)
@@ -177,8 +185,15 @@ class Calibration:
                 if not task.cancelling():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                if self.task is task:
-                    self.status("已取消")
+                if self.task is task and task.cancelled():
+                    if self.saving:
+                        self.status("保存结果待核实，请读取诊断", threshold=None, cal_progress=0)
+                        self.finish_manual_threshold(
+                            "保存结果待核实，请读取诊断", False
+                        )
+                    else:
+                        self.status("已取消", cal_progress=0)
+                        self.finish_manual_threshold("已取消手动阈值写入", False)
             return
         if action == "next":
             if not self.waiting:
@@ -189,10 +204,32 @@ class Calibration:
             return
         if self.busy or action not in ("start", "reset", "diagnostics"):
             raise ValueError("操作进行中，请先取消或等待完成")
+        self.saving = False
+        self.manual_threshold_write = False
         self.data["cal_error"] = None
         self.task = self.create_task(self.run(action))
-        self.task.add_done_callback(lambda _: self.notify())
+        self.task.add_done_callback(self._finished)
         self.notify()
+
+    def start_threshold_write(self, value):
+        if self.busy:
+            raise ValueError("操作进行中，请先取消或等待完成")
+        self.saving = False
+        self.manual_threshold_write = True
+        self.data["cal_error"] = None
+        self.data["threshold_result"] = f"等待普通蓝牙窗口写入阈值 {value}"
+        self.data.update(
+            write_phase="writing",
+            write_message=f"等待普通蓝牙窗口写入阈值 {value}",
+            write_progress=0,
+        )
+        self.task = self.create_task(self.run("manual_threshold", value))
+        self.task.add_done_callback(self._finished)
+        self.notify()
+
+    def _finished(self, task):
+        if self.task is task:
+            self.notify()
 
     async def prompt(self, message, deadline):
         self.advance.clear()
@@ -204,32 +241,66 @@ class Calibration:
         finally:
             self.waiting = False
 
-    async def run(self, action):
+    async def run(self, action, threshold_value=None):
         try:
+            self.data.update(cal_progress=0)
             if action == "start":
-                self.data.update(cal_progress=0)
-                await self.prompt("校准会暂停计量，请停止用气。30秒内按下一步确认开始",
+                await self.prompt("校准会暂停计量。仅限无用气独立台架，30 秒内点下一步确认，等待暂停后再放卡",
                                   asyncio.get_running_loop().time() + 30)
-            self.status("等待普通广播窗口，请勿进入 OTA 模式")
+            if action == "start":
+                self.status("等待普通广播窗口，请勿进入 OTA 模式")
+            elif action == "manual_threshold":
+                self.status(f"等待普通蓝牙窗口写入阈值 {threshold_value}")
+            else:
+                self.status("等待普通广播窗口读取设备")
             # A stale table can require a second wait for the minute-spaced
             # normal advertisement before the user-driven four-step sequence.
             async with asyncio.timeout(330):
-                await self._run_connected(action)
-        except self.connection_error_types as err:
-            self.status("蓝牙连接失败", cal_error=str(err)[:250])
-        except OldFirmwareError as err:
-            self.status("旧固件不支持校准诊断", cal_error=str(err)[:250])
-        except BluetoothServiceMissingError as err:
-            self.status("蓝牙服务或特征缺失", cal_error=str(err)[:250])
-        except ProtocolIncompatibleError as err:
-            self.status("协议不兼容", cal_error=str(err)[:250])
+                await self._run_connected(action, threshold_value)
         except TimeoutError:
-            self.status("操作超时，请重新开始")
+            self.fail(action, "操作超时，请重新开始", "操作超时")
+        except self.connection_error_types as err:
+            self.fail(action, "蓝牙连接失败", str(err), cal_error=str(err)[:250])
+        except OldFirmwareError as err:
+            self.fail(action, "旧固件不支持校准诊断", str(err), cal_error=str(err)[:250])
+        except BluetoothServiceMissingError as err:
+            self.fail(action, "蓝牙服务或特征缺失", str(err), cal_error=str(err)[:250])
+        except ProtocolIncompatibleError as err:
+            self.fail(action, "协议不兼容", str(err), cal_error=str(err)[:250])
         except Exception as err:
             _LOGGER.debug("普通模式操作失败", exc_info=True)
-            self.status(f"操作失败：{err}"[:250])
+            self.fail(action, f"操作失败：{err}"[:250], str(err))
 
-    async def _run_connected(self, action):
+        finally:
+            if self.saving and not asyncio.current_task().cancelling():
+                pending = "保存结果待核实，请读取诊断"
+                self.status(pending, threshold=None, threshold_result=pending,
+                            cal_progress=0,
+                            cal_error=self.data.get("cal_error") or self.data["cal_status"])
+                self.finish_manual_threshold(pending, False)
+
+    def fail(self, action, status, detail, **updates):
+        if action == "manual_threshold":
+            updates.update(
+                threshold_result=f"写入失败：{detail}"[:250],
+            )
+        self.status(status, **updates)
+        if action == "manual_threshold":
+            self.finish_manual_threshold(f"写入失败：{detail}"[:250], False)
+
+    def finish_manual_threshold(self, message, success):
+        if not self.manual_threshold_write:
+            return
+        self.manual_threshold_write = False
+        self.data.update(
+            write_phase="done" if success else "failed",
+            write_message=message,
+            write_progress=100 if success else 0,
+        )
+        if self.write_finished is not None:
+            self.write_finished(message, success)
+
+    async def _run_connected(self, action, threshold_value=None):
         required_uuid = "0000fee4" if action == "diagnostics" else "0000fee5"
         for attempt in (1, 2):
             async with self.connect() as client:
@@ -249,7 +320,7 @@ class Calibration:
                 if action == "diagnostics":
                     await self.diagnose(client, char)
                 else:
-                    await self.configure(client, action, char)
+                    await self.configure(client, action, char, threshold_value)
                 return
 
     async def diagnose(self, client, char=None):
@@ -266,20 +337,28 @@ class Calibration:
         self.status("诊断读取完成", snapshot=snapshot, threshold=snapshot["threshold"],
                     diagnostic_time=datetime.now(timezone.utc).isoformat(), cal_error=None)
 
-    async def configure(self, client, action, char=None):
+    async def configure(self, client, action, char=None, threshold_value=None):
         char = char or characteristic(client, "0000fee5")
         clock = asyncio.get_running_loop().time
         prepared = False
         try:
             async with asyncio.timeout(4.5):
                 initial = await read(client, char)
-                self.data["threshold"] = initial.threshold
-                if initial.stage != 0:
+                if initial.stage != 0 or initial.samples:
                     raise ValueError("设备正在校准，请等待退出")
+                self.data["threshold"] = initial.threshold
+                adaptive = initial.proposal == ADAPTIVE_CAPABILITIES
                 if action == "reset":
-                    await write(client, char, 0x50)
-                    await self.verify(client, char, 500)
-                    self.status("已恢复默认阈值 500", cal_progress=0)
+                    await self.save(client, char, bytes([0x50]), 500, "恢复默认",
+                                    progress=0, update_target=True)
+                    return
+                if action == "manual_threshold":
+                    if not adaptive:
+                        raise ProtocolIncompatibleError(
+                            "设备不支持普通模式手动写阈值，请使用原阈值写入通道"
+                        )
+                    frame = struct.pack("<BHBB", 0x51, threshold_value, 0xA5, 0x5A)
+                    await self.save(client, char, frame, threshold_value, "手动阈值")
                     return
                 prepared = True
                 deadline = clock() + 28
@@ -288,21 +367,24 @@ class Calibration:
                 if (await read(client, char)).stage != 8:
                     raise ValueError("设备未进入校准准备状态")
             self.data.update(quality=None, gap=None, noise=None, adc_min=None, adc_max=None)
-            for step, color in enumerate("黑白黑白", 1):
-                await self.prompt(f"计量已暂停：{step}/4 对准{color}色，立即按下一步", deadline)
-                deadline = clock() + 28
-                async with asyncio.timeout(9):
-                    await write(client, char, step)
-                    result = await self.collect(client, char, step, color)
-            self.data.update(gap=result.gap, noise=result.noise, adc_min=result.minimum,
-                             adc_max=result.maximum, quality={5: "合格", 6: "不稳定", 7: "环境光干扰"}[result.stage])
+            if adaptive:
+                result = await self.adaptive_samples(client, char)
+            else:
+                result = await self.legacy_samples(client, char, deadline)
+            self.record_samples(result)
             if result.stage != 5:
-                raise ValueError(f"信号{self.data['quality']}，未写入阈值")
+                reason = (
+                    "环境光干扰" if result.stage == 7 and not adaptive
+                    else "环境光持续变化" if result.stage == 7
+                    else "黑白信号难以区分"
+                )
+                self.status(f"{reason}，请固定距离和光照后重试", cal_progress=0)
+                return
+            if not 20 <= result.proposal <= 500:
+                raise ProtocolIncompatibleError("设备建议阈值超出自动校准范围")
             async with asyncio.timeout(4):
-                await write(client, char, 0xA5)
-                await self.verify(client, char, result.proposal)
+                await self.save(client, char, bytes([0xA5]), result.proposal, "自动校准")
             prepared = False
-            self.status(f"校准完成，阈值 {result.proposal}", cal_progress=100)
         finally:
             if prepared and client.is_connected:
                 try:
@@ -311,11 +393,82 @@ class Calibration:
                 except Exception:
                     _LOGGER.warning("取消校准失败，等待设备自动退出", exc_info=True)
 
+    async def save(self, client, char, frame, expected, label, *, progress=100,
+                   update_target=False):
+        self.status(f"{label}，正在保存并回读阈值 {expected}", cal_progress=95)
+        self.saving = True
+        await client.write_gatt_char(char, frame, response=True)
+        await self.verify(client, char, expected)
+        self.saving = False
+        result = f"{label}完成，阈值 {expected} 已保存并回读确认"
+        self.data.update(
+            threshold_pending=None,
+            threshold_result=result,
+        )
+        if update_target:
+            self.data["threshold_target"] = expected
+        if label == "手动阈值":
+            self.finish_manual_threshold(result, True)
+        self.status(result, cal_progress=progress)
+
+    def record_samples(self, result):
+        quality = {
+            5: "合格",
+            6: "信号仍重叠" if result.samples > 10 else "不稳定",
+            7: "环境光持续变化" if result.samples > 10 else "环境光干扰",
+        }[result.stage]
+        self.data.update(gap=result.gap, noise=result.noise, adc_min=result.minimum,
+                         adc_max=result.maximum, quality=quality,
+                         cal_proposal=result.proposal)
+        _LOGGER.info("校准阶段 %s，差值 %s，噪声 %s，ADC %s 至 %s，建议阈值 %s",
+                     result.stage, result.gap, result.noise, result.minimum,
+                     result.maximum, result.proposal)
+
+    async def adaptive_samples(self, client, char):
+        # Give the operator time to place the first card after counting stops.
+        self.status("计量已暂停，请在 5 秒内对准黑色并保持，等提示再换白色")
+        await self.sleep(5)
+        for step, command, instruction in (
+            (1, 0x11, "请保持黑色卡面，正在自动采样"),
+            (2, 0x02, "黑色采样完成，请换成白色卡面并保持，再点下一步"),
+        ):
+            if step == 2:
+                await self.prompt(instruction, asyncio.get_running_loop().time() + 60)
+            self.status(instruction, cal_progress=(step - 1) * 45)
+            async with asyncio.timeout(27):
+                await write(client, char, command)
+                while True:
+                    sample = await read(client, char, sample_limit=ADAPTIVE_SAMPLES)
+                    if sample.stage in (6, 7):
+                        return sample
+                    if step == 2 and sample.stage == 5 and sample.samples == ADAPTIVE_SAMPLES:
+                        return sample
+                    if sample.stage != step:
+                        raise ProtocolIncompatibleError("自适应校准阶段异常")
+                    if step == 1 and sample.samples == ADAPTIVE_SAMPLES:
+                        break
+                    progress = (step - 1) * 45 + sample.samples * 45 // ADAPTIVE_SAMPLES
+                    self.status(instruction, cal_progress=progress)
+                    await self.sleep(0.35)
+
+    async def legacy_samples(self, client, char, deadline):
+        result = None
+        for step, color in enumerate("黑白黑白", 1):
+            await self.prompt(
+                f"计量已暂停：{step}/4 对准{color}色，固定后点下一步",
+                deadline,
+            )
+            deadline = asyncio.get_running_loop().time() + 28
+            async with asyncio.timeout(9):
+                await write(client, char, step)
+                result = await self.collect(client, char, step, color)
+        return result
+
     async def collect(self, client, char, step, color):
         while True:
-            result = await read(client, char)
+            result = await read(client, char, sample_limit=10)
             if result.stage == 7:
-                self.data["quality"] = "环境光干扰"
+                self.record_samples(result)
                 raise ValueError("环境光突变，未写入阈值，请稳定光照后重试")
             final = step == 4 and result.stage in (5, 6)
             if (result.stage != step and not final) or result.samples > 10:
@@ -325,10 +478,13 @@ class Calibration:
                         cal_progress=min(progress, 99))
             if result.samples == 10 and (step < 4 or final):
                 return result
-            await asyncio.sleep(0.35)
+            await self.sleep(0.35)
 
     async def verify(self, client, char, expected):
         actual = await read(client, char)
+        if actual.stage != 0 or actual.samples:
+            raise ProtocolIncompatibleError("设备未退出校准，无法确认保存结果")
         self.data["threshold"] = actual.threshold
-        if actual.stage != 0 or actual.threshold != expected:
-            raise ValueError("阈值回读验证失败")
+        if actual.threshold != expected:
+            self.saving = False
+            raise ValueError(f"阈值回读验证失败，预期 {expected}，实际 {actual.threshold}")

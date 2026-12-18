@@ -7,9 +7,10 @@ import json
 import logging
 import zlib
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from awesomeversion import AwesomeVersion
 from bleak.exc import BleakError
 from homeassistant.components.bluetooth import (
     BluetoothScanningMode,
@@ -120,6 +121,7 @@ class Ch592OtaCoordinator:
                 hass, self.address, client
             ),
             connection_error_types=(BleakError, OtaError, OSError, EOFError),
+            write_finished=self._finish_manual_threshold,
         )
 
     async def async_calibration_action(self, action: str) -> None:
@@ -329,6 +331,14 @@ class Ch592OtaCoordinator:
         )
         self._notify()
 
+    def _finish_manual_threshold(self, message: str, success: bool) -> None:
+        self.data["threshold_result"] = message
+        self._announce_write(
+            "threshold",
+            f"{message}，设备已确认。" if success else message,
+        )
+        self._finish_write_state(message, success)
+
     def _write_busy_error(self) -> HomeAssistantError:
         """Explain a duplicate click with the live progress, not a bare refusal."""
         detail = (
@@ -456,6 +466,18 @@ class Ch592OtaCoordinator:
             return None
         return int(value)  # type: ignore[arg-type]
 
+    def _supports_direct_threshold_write(self) -> bool:
+        version = self.data.get("firmware_version")
+        last_seen = self.data.get("last_seen")
+        if not version or not isinstance(last_seen, datetime):
+            return False
+        if datetime.now(UTC) - last_seen > timedelta(minutes=3):
+            return False
+        try:
+            return AwesomeVersion(str(version)) >= AwesomeVersion("1.6.4")
+        except Exception:  # noqa: BLE001 - unknown firmware labels use the legacy path
+            return False
+
     @callback
     def set_threshold_target(self, value: int) -> None:
         """Store the draft threshold; nothing is written to the device here."""
@@ -487,6 +509,26 @@ class Ch592OtaCoordinator:
             raise self._write_busy_error()
 
         self.data["threshold_target"] = int(value)
+        if (
+            not self.data.get("ota_mode")
+            and self._gas_pending_value() is None
+            and self._supports_direct_threshold_write()
+        ):
+            self._notify()
+            self._announce_write(
+                "threshold", f"正在普通蓝牙通道写入并回读阈值 {value}。"
+            )
+            try:
+                self.calibration.start_threshold_write(int(value))
+            except ValueError as err:
+                self._announce_write("threshold", None)
+                raise HomeAssistantError(str(err)) from err
+            return {
+                "result": "started",
+                "threshold": value,
+                "note": "固件 1.6.4+ 使用普通蓝牙通道写入并回读确认",
+            }
+
         self.data["threshold_pending"] = int(value)
         self.data["threshold_result"] = "已排队，等待设备广播窗口"
         self.data.update(

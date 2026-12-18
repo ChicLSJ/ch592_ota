@@ -93,13 +93,13 @@
         "name": "写入燃气值"
       },
       "write_threshold": {
-        "name": "写入脉冲阈值"
+        "name": "写入并保存手动阈值"
       },
       "cancel_pending": {
         "name": "取消待写入"
       },
       "cal_start": {
-        "name": "开始自动校准"
+        "name": "自适应自动校准"
       },
       "cal_next": {
         "name": "下一步（确认）"
@@ -119,7 +119,7 @@
         "name": "待写入燃气值"
       },
       "pulse_threshold": {
-        "name": "脉冲阈值"
+        "name": "手动校准阈值"
       }
     }
   }

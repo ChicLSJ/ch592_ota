@@ -93,13 +93,13 @@
         "name": "Write gas value"
       },
       "write_threshold": {
-        "name": "Write pulse threshold"
+        "name": "Write and save manual threshold"
       },
       "cancel_pending": {
         "name": "Cancel pending writes"
       },
       "cal_start": {
-        "name": "Start calibration"
+        "name": "Adaptive auto calibration"
       },
       "cal_next": {
         "name": "Next (confirm)"
@@ -119,7 +119,7 @@
         "name": "Gas target"
       },
       "pulse_threshold": {
-        "name": "Pulse threshold"
+        "name": "Manual calibration threshold"
       }
     }
   }
