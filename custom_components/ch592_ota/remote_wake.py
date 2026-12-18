@@ -23,7 +23,7 @@ async def normal_connection(hass, address: str):
     discard_mode_services(hass, address)
     device = async_ble_device_from_address(hass, address, connectable=True)
     if device is None:
-        raise OtaError("尚未发现可连接广播，等待下一个普通广播窗口")
+        raise OtaError("尚未发现可连接的普通蓝牙广播")
     client = None
     try:
         # establish_connection overrides connect(timeout=...) with 20 seconds,
@@ -31,7 +31,10 @@ async def normal_connection(hass, address: str):
         # connection request armed across the meter's minute-long interval.
         # The coordinator already owns retries, cancellation and the deadline.
         client = BleakClientWithServiceCache(device, timeout=75.0)
-        await client.connect(timeout=75.0, dangerous_use_bleak_cache=False)
+        try:
+            await client.connect(timeout=75.0, dangerous_use_bleak_cache=False)
+        except TimeoutError as err:
+            raise OtaError("等待蓝牙连接超时") from err
         yield client
     except BleakError:
         if client is not None and client.is_connected:
@@ -43,6 +46,31 @@ async def normal_connection(hass, address: str):
                 await asyncio.wait_for(client.disconnect(), timeout=2)
             except (TimeoutError, BleakError, EOFError, OSError):
                 _LOGGER.debug("唤醒连接已关闭或设备正在重启", exc_info=True)
+
+
+async def async_clear_gatt_services(hass, address: str, client) -> None:
+    """Clear this connection's and ESPHome's GATT tables before reconnecting."""
+    client_cleared = False
+    clear_client_cache = getattr(client, "clear_cache", None)
+    if callable(clear_client_cache):
+        try:
+            await clear_client_cache()
+            client_cleared = True
+        except Exception:  # noqa: BLE001 - reconnect with the host-cache fallback
+            _LOGGER.warning("清除当前蓝牙客户端服务缓存失败", exc_info=True)
+
+    try:
+        host_caches_cleared = discard_mode_services(hass, address)
+    except Exception:  # noqa: BLE001 - a fresh connection still gets attempted
+        host_caches_cleared = 0
+        _LOGGER.warning("清除蓝牙代理服务缓存失败", exc_info=True)
+
+    _LOGGER.info(
+        "校准服务缓存已刷新：client_cache=%s，代理缓存数=%s，设备=%s",
+        client_cleared,
+        host_caches_cleared,
+        address,
+    )
 
 
 async def async_request_remote_ota(hass, address: str) -> None:

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from bleak.exc import BleakError
 from homeassistant.components.bluetooth import (
     BluetoothScanningMode,
     BluetoothServiceInfoBleak,
@@ -30,7 +31,11 @@ from .ble_ota import (
 )
 from .bthome import has_bthome_data, parse_bthome_fields, raw_advertisement_fields
 from .calibration import Calibration
-from .remote_wake import async_request_remote_ota, normal_connection
+from .remote_wake import (
+    async_clear_gatt_services,
+    async_request_remote_ota,
+    normal_connection,
+)
 from .const import (
     CONF_AUTO_INSTALL,
     CONF_FIRMWARE,
@@ -111,6 +116,10 @@ class Ch592OtaCoordinator:
         self.calibration = Calibration(
             self.data, self._notify, lambda: normal_connection(hass, self.address),
             hass.async_create_task,
+            clear_cache=lambda client: async_clear_gatt_services(
+                hass, self.address, client
+            ),
+            connection_error_types=(BleakError, OtaError, OSError, EOFError),
         )
 
     async def async_calibration_action(self, action: str) -> None:

@@ -2,12 +2,15 @@
 
 import asyncio
 import logging
+import re
 import struct
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 _LOGGER = logging.getLogger(__name__)
 BASE = "-0000-1000-8000-00805f9b34fb"
+SERVICE_UUID = "0000fee2" + BASE
+MINIMUM_FIRMWARE = (1, 6, 3)
 DIAGNOSTICS = struct.Struct("<4B5I6HI")
 FIELDS = ("version reset flags battery uptime_seconds pulses guards saves failures "
           "low high current_adc min_mv current_mv threshold gas_milli").split()
@@ -24,20 +27,111 @@ class Reading(NamedTuple):
     maximum: int
 
 
+class MissingCharacteristicError(ValueError):
+    """A required calibration characteristic was absent from the GATT table."""
+
+    def __init__(self, short_uuid, service_present):
+        self.short_uuid = short_uuid[-4:].upper()
+        self.service_present = service_present
+        super().__init__(f"FEE2/{self.short_uuid}")
+
+
+class OldFirmwareError(ValueError):
+    """The advertised firmware predates the calibration GATT protocol."""
+
+
+class BluetoothServiceMissingError(ValueError):
+    """The required FEE2 service or characteristic remained absent after retry."""
+
+
+class ProtocolIncompatibleError(ValueError):
+    """A known characteristic returned data from an unsupported protocol."""
+
+
+def log_discovered_services(client, attempt):
+    """Log every service and characteristic seen on an explicit connection."""
+    services = []
+    for service in client.services or ():
+        characteristics = []
+        for char in service.characteristics or ():
+            properties = ",".join(getattr(char, "properties", ()) or ())
+            characteristic_info = (
+                f"{char.uuid}[handle={getattr(char, 'handle', '?')},"
+                f"properties={properties}]"
+            )
+            characteristics.append(characteristic_info)
+        services.append(f"{service.uuid}: {', '.join(characteristics)}")
+    _LOGGER.info(
+        "校准 GATT 服务发现（连接尝试 %s）：%s",
+        attempt,
+        " | ".join(services) if services else "未发现服务",
+    )
+
+
 def characteristic(client, short):
-    for service in client.services:
-        if service.uuid.lower() == "0000fee2" + BASE:
-            for char in service.characteristics:
+    service_present = False
+    for service in client.services or ():
+        if service.uuid.lower() == SERVICE_UUID:
+            service_present = True
+            for char in service.characteristics or ():
                 if char.uuid.lower() == short + BASE:
                     return char
-    raise ValueError("固件不支持此功能，请升级并确认设备处于普通模式")
+    raise MissingCharacteristicError(short[4:], service_present)
+
+
+def _firmware_is_older(version):
+    if not version:
+        return False
+    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)", str(version))
+    if match is None:
+        return False
+    parsed = tuple(int(part) for part in match.groups())
+    return parsed < MINIMUM_FIRMWARE
+
+
+def _recent_firmware_version(data):
+    version = data.get("firmware_version")
+    observed_at = data.get("last_seen")
+    if not version or not isinstance(observed_at, datetime):
+        return None
+    if datetime.now(timezone.utc) - observed_at > timedelta(minutes=3):
+        return None
+    return version
+
+
+def _missing_characteristic_message(error, version):
+    characteristic_uuid = error.short_uuid
+    if _firmware_is_older(version):
+        return OldFirmwareError(
+            f"旧固件 {version} 不支持 FEE2/{characteristic_uuid}，"
+            "请升级到 1.6.3 或更新版本"
+        )
+    if error.service_present:
+        return BluetoothServiceMissingError(
+            f"蓝牙特征缺失：已尝试清缓存、断开重连并重新发现，"
+            f"但 FEE2 下没有 {characteristic_uuid}。"
+            f"当前广播版本 {version or '未知'}，请确认设备处于普通模式；"
+            "日志中已记录实际发现的特征"
+        )
+    return BluetoothServiceMissingError(
+        "蓝牙服务缺失：已尝试清缓存、断开重连并重新发现，仍未发现 FEE2。"
+        f"当前广播版本 {version or '未知'}，请确认设备处于普通模式；"
+        "日志中已记录实际发现的服务和特征"
+    )
 
 
 async def read(client, char):
     raw = await client.read_gatt_char(char)
     if len(raw) != 14:
-        raise ValueError("固件不支持新版校准，请升级固件")
-    return Reading(*struct.unpack("<BB6H", raw))
+        raise ProtocolIncompatibleError(
+            f"FEE5 校准协议长度不兼容：应为 14 字节，实际为 {len(raw)} 字节"
+        )
+    result = Reading(*struct.unpack("<BB6H", raw))
+    if result.stage not in range(9) or result.samples > 10:
+        raise ProtocolIncompatibleError(
+            f"FEE5 校准协议字段不兼容：阶段 {result.stage}，样本数 {result.samples}"
+        )
+    return result
 
 
 async def write(client, char, command):
@@ -47,11 +141,22 @@ async def write(client, char, command):
 class Calibration:
     """One task owns the connection across all four user prompts."""
 
-    def __init__(self, data, notify, connect, create_task):
+    def __init__(
+        self,
+        data,
+        notify,
+        connect,
+        create_task,
+        *,
+        clear_cache=None,
+        connection_error_types=(),
+    ):
         self.data = data
         self.notify = notify
         self.connect = connect
         self.create_task = create_task
+        self.clear_cache = clear_cache
+        self.connection_error_types = connection_error_types
         self.task = None
         self.waiting = False
         self.advance = asyncio.Event()
@@ -105,30 +210,63 @@ class Calibration:
                 await self.prompt("校准会暂停计量，请停止用气。30秒内按下一步确认开始",
                                   asyncio.get_running_loop().time() + 30)
             self.status("等待普通广播窗口，请勿进入 OTA 模式")
-            async with asyncio.timeout(220):
-                async with self.connect() as client:
-                    if action == "diagnostics":
-                        await self.diagnose(client)
-                    else:
-                        await self.configure(client, action)
+            # A stale table can require a second wait for the minute-spaced
+            # normal advertisement before the user-driven four-step sequence.
+            async with asyncio.timeout(330):
+                await self._run_connected(action)
+        except self.connection_error_types as err:
+            self.status(f"蓝牙连接失败：{err}"[:250])
+        except OldFirmwareError as err:
+            self.status(str(err)[:250])
+        except BluetoothServiceMissingError as err:
+            self.status(str(err)[:250])
+        except ProtocolIncompatibleError as err:
+            self.status(f"协议不兼容：{err}"[:250])
         except TimeoutError:
             self.status("操作超时，请重新开始")
         except Exception as err:
             _LOGGER.debug("普通模式操作失败", exc_info=True)
             self.status(f"操作失败：{err}"[:250])
 
-    async def diagnose(self, client):
+    async def _run_connected(self, action):
+        required_uuid = "0000fee4" if action == "diagnostics" else "0000fee5"
+        for attempt in (1, 2):
+            async with self.connect() as client:
+                log_discovered_services(client, attempt)
+                try:
+                    char = characteristic(client, required_uuid)
+                except MissingCharacteristicError as err:
+                    if attempt == 1:
+                        self.status("未发现校准特征，正在清理蓝牙服务缓存并重新连接")
+                        if self.clear_cache is not None:
+                            await self.clear_cache(client)
+                        continue
+                    raise _missing_characteristic_message(
+                        err, _recent_firmware_version(self.data)
+                    ) from err
+
+                if action == "diagnostics":
+                    await self.diagnose(client, char)
+                else:
+                    await self.configure(client, action, char)
+                return
+
+    async def diagnose(self, client, char=None):
+        char = char or characteristic(client, "0000fee4")
         async with asyncio.timeout(4):
-            raw = await client.read_gatt_char(characteristic(client, "0000fee4"))
+            raw = await client.read_gatt_char(char)
         if len(raw) != DIAGNOSTICS.size or raw[0] != 1:
-            raise ValueError("不支持的诊断数据格式")
+            raise ProtocolIncompatibleError(
+                f"FEE4 诊断协议不兼容：应为格式 1、{DIAGNOSTICS.size} 字节，"
+                f"实际格式 {raw[0] if raw else '空'}、{len(raw)} 字节"
+            )
         snapshot = dict(zip(FIELDS, DIAGNOSTICS.unpack(raw), strict=True))
         snapshot.update(pending=bool(snapshot["flags"] & 1), valid=bool(snapshot["flags"] & 2))
         self.status("诊断读取完成", snapshot=snapshot, threshold=snapshot["threshold"],
                     diagnostic_time=datetime.now(timezone.utc).isoformat())
 
-    async def configure(self, client, action):
-        char = characteristic(client, "0000fee5")
+    async def configure(self, client, action, char=None):
+        char = char or characteristic(client, "0000fee5")
         clock = asyncio.get_running_loop().time
         prepared = False
         try:
